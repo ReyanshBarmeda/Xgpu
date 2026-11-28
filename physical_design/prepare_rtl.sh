@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Prepare XGPU SystemVerilog RTL for Yosys / OpenROAD / OpenLane 2.
-# Converts all 12 SystemVerilog modules in src/ into a single Verilog-2005 file
-# using sv2v, avoiding the root Makefile's `-I src/*` argument bug.
+# Prepare XGPU SystemVerilog RTL for Yosys / OpenROAD / LibreLane.
+# Converts every SystemVerilog module in src/ (the 12 GPU core modules plus the SPI slave
+# and the `xgpu_chip` tapeout top) into a single Verilog-2005 file using sv2v.
+# The output contains both `gpu` (simulated by the original tests) and `xgpu_chip`
+# (the tapeout top, DESIGN_NAME in config.json).
 
 set -euo pipefail
 
@@ -12,6 +14,8 @@ BUILD_DIR="${SCRIPT_DIR}/build"
 OUT_FILE="${BUILD_DIR}/gpu_sv2v.v"
 
 RTL_FILES=(
+  "${SRC_DIR}/xgpu_chip.sv"
+  "${SRC_DIR}/spi_slave.sv"
   "${SRC_DIR}/gpu.sv"
   "${SRC_DIR}/core.sv"
   "${SRC_DIR}/alu.sv"
@@ -43,9 +47,11 @@ mkdir -p "${BUILD_DIR}"
 echo "[prepare_rtl] Converting ${#RTL_FILES[@]} SystemVerilog files with sv2v..."
 sv2v "${RTL_FILES[@]}" -w "${OUT_FILE}"
 
-if [[ ! -s "${OUT_FILE}" ]] || ! grep -q "^module gpu" "${OUT_FILE}"; then
-  echo "ERROR: sv2v output validation failed (${OUT_FILE} missing or no 'module gpu')." >&2
-  exit 1
-fi
+for top in gpu xgpu_chip; do
+  if [[ ! -s "${OUT_FILE}" ]] || ! grep -q "^module ${top}" "${OUT_FILE}"; then
+    echo "ERROR: sv2v output validation failed (${OUT_FILE} missing or no 'module ${top}')." >&2
+    exit 1
+  fi
+done
 
 echo "[prepare_rtl] Generated ${OUT_FILE} ($(wc -l < "${OUT_FILE}") lines)"

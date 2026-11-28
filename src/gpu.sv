@@ -111,6 +111,20 @@ module gpu #(
         .mem_write_ready(data_mem_write_ready)
     );
 
+    // Program memory is read-only. Tie off the unused write side of its controller so that no
+    // input is left floating (undriven inputs fail the Yosys `check -assert` signoff check).
+    wire [NUM_FETCHERS-1:0] program_write_valid_tie = {NUM_FETCHERS{1'b0}};
+    wire [PROGRAM_MEM_ADDR_BITS-1:0] program_write_address_tie [NUM_FETCHERS-1:0];
+    wire [PROGRAM_MEM_DATA_BITS-1:0] program_write_data_tie [NUM_FETCHERS-1:0];
+    wire [PROGRAM_MEM_NUM_CHANNELS-1:0] program_mem_write_ready_tie = {PROGRAM_MEM_NUM_CHANNELS{1'b0}};
+    genvar tie_i;
+    generate
+        for (tie_i = 0; tie_i < NUM_FETCHERS; tie_i = tie_i + 1) begin : program_write_tie
+            assign program_write_address_tie[tie_i] = {PROGRAM_MEM_ADDR_BITS{1'b0}};
+            assign program_write_data_tie[tie_i] = {PROGRAM_MEM_DATA_BITS{1'b0}};
+        end
+    endgenerate
+
     // Program Memory Controller
     controller #(
         .ADDR_BITS(PROGRAM_MEM_ADDR_BITS),
@@ -126,11 +140,15 @@ module gpu #(
         .consumer_read_address(fetcher_read_address),
         .consumer_read_ready(fetcher_read_ready),
         .consumer_read_data(fetcher_read_data),
+        .consumer_write_valid(program_write_valid_tie),
+        .consumer_write_address(program_write_address_tie),
+        .consumer_write_data(program_write_data_tie),
 
         .mem_read_valid(program_mem_read_valid),
         .mem_read_address(program_mem_read_address),
         .mem_read_ready(program_mem_read_ready),
         .mem_read_data(program_mem_read_data),
+        .mem_write_ready(program_mem_write_ready_tie)
     );
 
     // Dispatcher
@@ -189,7 +207,7 @@ module gpu #(
                 .DATA_MEM_DATA_BITS(DATA_MEM_DATA_BITS),
                 .PROGRAM_MEM_ADDR_BITS(PROGRAM_MEM_ADDR_BITS),
                 .PROGRAM_MEM_DATA_BITS(PROGRAM_MEM_DATA_BITS),
-                .THREADS_PER_BLOCK(THREADS_PER_BLOCK),
+                .THREADS_PER_BLOCK(THREADS_PER_BLOCK)
             ) core_instance (
                 .clk(clk),
                 .reset(core_reset[i]),

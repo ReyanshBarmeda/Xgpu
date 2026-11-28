@@ -1,4 +1,4 @@
-# Standalone Yosys synthesis script for XGPU (`gpu`)
+# Standalone Yosys synthesis script for XGPU tapeout top (`xgpu_chip`)
 #
 # Prerequisites:
 #   1. Run `./physical_design/prepare_rtl.sh` to generate `physical_design/build/gpu_sv2v.v`.
@@ -10,22 +10,24 @@
 # Usage (SKY130 HD Liberty technology mapping + area estimate):
 #   yosys -p "
 #     read_verilog physical_design/build/gpu_sv2v.v;
-#     hierarchy -check -top gpu;
-#     synth -top gpu;
+#     hierarchy -check -top xgpu_chip;
+#     synth -top xgpu_chip;
 #     dfflibmap -liberty \$SKY130_HD_LIB;
 #     abc -liberty \$SKY130_HD_LIB;
 #     clean;
 #     stat -liberty \$SKY130_HD_LIB;
-#     write_verilog -noattr physical_design/build/gpu_sky130_netlist.v
+#     write_verilog -noattr physical_design/build/xgpu_chip_sky130_netlist.v
 #   "
 
 # Read sv2v-converted Verilog-2005 RTL
 read_verilog physical_design/build/gpu_sv2v.v
 
-# Elaborate and check hierarchy with `gpu` as top-level module
-hierarchy -check -top gpu
+# Elaborate and check hierarchy with `xgpu_chip` as top-level module
+hierarchy -check -top xgpu_chip
 
 # Generic RTL synthesis (preserves architecture; no cores removed)
+# Run `flatten` after hierarchy so latch / loop checks see the whole design
+flatten
 proc
 opt
 fsm
@@ -43,4 +45,4 @@ check -assert
 tee -o physical_design/reports/synth_stat.txt stat
 
 # Write synthesized netlist
-write_verilog -noattr physical_design/build/gpu_generic_netlist.v
+write_verilog -noattr physical_design/build/xgpu_chip_generic_netlist.v

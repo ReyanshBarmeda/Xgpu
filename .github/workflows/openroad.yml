@@ -1,4 +1,4 @@
-﻿name: XGPU OpenROAD / OpenLane 2 Physical Design
+name: XGPU OpenROAD / LibreLane Physical Design
 
 on:
   push:
@@ -6,17 +6,19 @@ on:
     paths:
       - "src/**"
       - "physical_design/**"
+      - ".github/scripts/**"
       - ".github/workflows/openroad.yml"
   pull_request:
     branches: ["main"]
     paths:
       - "src/**"
       - "physical_design/**"
+      - ".github/scripts/**"
       - ".github/workflows/openroad.yml"
   workflow_dispatch:
     inputs:
       run_pnr:
-        description: "Run full LibreLane (OpenLane 2) SKY130 Place & Route (GDSII)"
+        description: "Run the full LibreLane SKY130 flow (place, route, signoff, GDSII)"
         required: false
         default: true
         type: boolean
@@ -25,16 +27,28 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# `shell: bash` makes every run step use `bash -eo pipefail`, so a failing command
+# in front of `| tee` fails the step instead of being hidden by tee's exit code.
+defaults:
+  run:
+    shell: bash
+
 env:
   SV2V_VERSION: "v0.0.12"
+  # LibreLane, its Docker image (ghcr.io/librelane/librelane:<version>) and the PDK revision are
+  # a matched set. The PDK hash is read from the installed LibreLane (pdk_hashes.yaml), so
+  # changing this one version cannot leave the tool and the PDK out of step.
+  LIBRELANE_VERSION: "3.0.17"
   PDK_FAMILY: "sky130"
   PDK_VARIANT: "sky130A"
-  CIEL_PDK_HASH: "9233c19260cd813c3fa67dd4594fe4cc67016832"
+  DESIGN_NAME: "xgpu_chip"
+  RUN_TAG: "ci_run"
 
 jobs:
   yosys-synthesis:
-    name: Yosys RTL Synthesis Check (No PDK Download Required)
+    name: Yosys RTL synthesis and design checks (no PDK needed)
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
 
     steps:
       - name: Checkout repository
@@ -50,7 +64,7 @@ jobs:
           yosys -V
           sv2v --version
 
-      - name: Prepare RTL and run Yosys synthesis
+      - name: Prepare RTL and run Yosys synthesis (includes check -assert)
         run: |
           mkdir -p physical_design/reports
           chmod +x physical_design/prepare_rtl.sh
@@ -61,7 +75,7 @@ jobs:
         if: always()
         run: |
           {
-            echo "### Yosys Generic Synthesis Summary"
+            echo "### Yosys generic synthesis summary (${DESIGN_NAME})"
             if [ -f physical_design/reports/synth_stat.txt ]; then
               echo '```text'
               tail -n 45 physical_design/reports/synth_stat.txt
@@ -81,10 +95,11 @@ jobs:
             physical_design/build/gpu_sv2v.v
           retention-days: 14
 
-  openlane2-sky130:
-    name: LibreLane (OpenLane 2) / OpenROAD SKY130 Flow
+  librelane-sky130:
+    name: LibreLane / OpenROAD SKY130 flow (GDSII + signoff)
     runs-on: ubuntu-24.04
     needs: yosys-synthesis
+    timeout-minutes: 120
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_pnr }}
 
     steps:
@@ -96,90 +111,100 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install pinned sv2v, LibreLane, and Ciel
+      - name: Install pinned sv2v and LibreLane
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends unzip curl util-linux
-          script --version
+          sudo apt-get install -y --no-install-recommends unzip curl
           curl -fsSL "https://github.com/zachjs/sv2v/releases/download/${SV2V_VERSION}/sv2v-Linux.zip" -o /tmp/sv2v.zip
           unzip -q /tmp/sv2v.zip -d /tmp/sv2v
           sudo install -m 0755 /tmp/sv2v/sv2v-Linux/sv2v /usr/local/bin/sv2v
           python3 -m pip install --upgrade pip
-          python3 -m pip install "librelane>=3.0.0,<4.0.0" ciel
+          python3 -m pip install "librelane==${LIBRELANE_VERSION}"
           librelane --version
           ciel --version
+          docker --version
 
-      - name: Cache SKY130 PDK (avoid re-downloading on every run)
+      - name: Resolve the PDK revision this LibreLane release expects
+        id: pdk
+        run: |
+          PDK_HASH="$(python3 -c "from librelane.common.misc import get_pdk_hash; print(get_pdk_hash('${PDK_VARIANT}'))")"
+          echo "PDK_HASH=${PDK_HASH}" >> "$GITHUB_ENV"
+          echo "hash=${PDK_HASH}" >> "$GITHUB_OUTPUT"
+          echo "PDK revision: ${PDK_HASH}"
+
+      - name: Cache SKY130 PDK
         id: cache-pdk
         uses: actions/cache@v4
         with:
           path: ~/.ciel
-          key: ciel-${{ env.PDK_FAMILY }}-${{ env.CIEL_PDK_HASH }}
+          key: ciel-${{ env.PDK_FAMILY }}-${{ steps.pdk.outputs.hash }}
 
-      - name: Enable SKY130 PDK via Ciel if not cached
+      - name: Install SKY130 PDK with Ciel (cache miss only)
         if: steps.cache-pdk.outputs.cache-hit != 'true'
         run: |
-          ciel enable --pdk-family "${PDK_FAMILY}" "${CIEL_PDK_HASH}"
+          ciel enable --pdk-root "$HOME/.ciel" --pdk-family "${PDK_FAMILY}" "${PDK_HASH}"
 
-      - name: Verify SKY130 PDK availability before physical design
-        id: verify-pdk
+      - name: Verify the SKY130 PDK is present (fails the job if not)
         run: |
           LIB_PATH="$HOME/.ciel/${PDK_VARIANT}/libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib"
-          if [[ -f "${LIB_PATH}" ]]; then
-            echo "pdk_ready=true" >> "$GITHUB_OUTPUT"
-            echo "Verified SKY130 PDK Liberty: ${LIB_PATH}"
-          else
-            echo "pdk_ready=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::SKY130 PDK not found at ${LIB_PATH}; physical-design stages will be skipped."
+          if [[ ! -f "${LIB_PATH}" ]]; then
+            echo "::error::SKY130 PDK Liberty file not found at ${LIB_PATH}"
+            ls -la "$HOME/.ciel" || true
+            exit 1
           fi
+          echo "Verified SKY130 PDK Liberty: ${LIB_PATH}"
 
       - name: Prepare RTL for LibreLane
-        if: steps.verify-pdk.outputs.pdk_ready == 'true'
         run: |
           chmod +x physical_design/prepare_rtl.sh
           ./physical_design/prepare_rtl.sh
 
-      - name: Run LibreLane / OpenROAD SKY130 Flow
-        id: run-openlane
-        if: steps.verify-pdk.outputs.pdk_ready == 'true'
+      - name: Run LibreLane / OpenROAD SKY130 flow
         run: |
-          # GitHub-hosted runners have no interactive TTY. LibreLane's
-          # Docker wrapper requests one, so provide a pseudo-terminal via util-linux.
-          script -q -e -c 'librelane --dockerized --pdk-root "$HOME/.ciel" --pdk "${PDK_VARIANT}" --run-tag ci_run physical_design/config.json' /dev/null
+          # --docker-no-tty: GitHub-hosted runners have no TTY and LibreLane's Docker wrapper
+          # would otherwise pass `-t` to `docker run` and abort. The flag must precede --dockerized.
+          librelane --docker-no-tty --dockerized \
+            --pdk-root "$HOME/.ciel" --pdk "${PDK_VARIANT}" \
+            --run-tag "${RUN_TAG}" \
+            physical_design/config.json
 
-      - name: Check generated GDSII and summarize stage status
-        id: check-outputs
-        if: always()
+      - name: Check GDSII exists and signoff is clean
         run: |
-          GDS_PATH="physical_design/runs/ci_run/final/gds/gpu.gds"
-          METRICS_PATH="physical_design/runs/ci_run/final/metrics.json"
+          FINAL="physical_design/runs/${RUN_TAG}/final"
+          GDS_PATH="${FINAL}/gds/${DESIGN_NAME}.gds"
+          if [[ ! -s "${GDS_PATH}" ]]; then
+            echo "::error::No GDSII produced at ${GDS_PATH}"
+            echo "### LibreLane flow FAILED: no GDSII generated" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
           {
-            echo "### LibreLane / OpenROAD SKY130 Stage Status"
-            echo "- **PDK Verification (${PDK_VARIANT}):** ${{ steps.verify-pdk.outputs.pdk_ready }}"
-            if [[ "${{ steps.verify-pdk.outputs.pdk_ready }}" != "true" ]]; then
-              echo "- **Physical Design (Synthesis -> Floorplan -> Place -> CTS -> Route -> Signoff -> GDSII):** SKIPPED (PDK unavailable)"
-            elif [[ -f "${GDS_PATH}" ]]; then
-              echo "- **LibreLane / OpenROAD Flow:** COMPLETED"
-              echo "- **GDSII Generated:** \`${GDS_PATH}\` ($(du -h "${GDS_PATH}" | cut -f1))"
-              echo "gds_generated=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "- **LibreLane / OpenROAD Flow:** FAILED or INCOMPLETE (no final GDSII generated)"
-              echo "gds_generated=false" >> "$GITHUB_OUTPUT"
-            fi
-            if [[ -f "${METRICS_PATH}" ]]; then
-              echo "- **Final Metrics:** \`${METRICS_PATH}\` available in uploaded artifacts"
-            fi
+            echo "### LibreLane / OpenROAD SKY130 result"
+            echo "- GDSII: \`${GDS_PATH}\` ($(du -h "${GDS_PATH}" | cut -f1))"
+            echo "- PDK: ${PDK_VARIANT} @ ${PDK_HASH}"
+            echo ""
           } >> "$GITHUB_STEP_SUMMARY"
+          python3 .github/scripts/signoff_summary.py "${FINAL}/metrics.json" "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload LibreLane reports and GDSII (only when generated)
-        if: steps.check-outputs.outputs.gds_generated == 'true'
+      - name: Upload final GDSII, netlist, LEF/DEF and metrics
+        if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: xgpu-openlane2-sky130-outputs
+          name: xgpu-sky130-tapeout-outputs
           path: |
-            physical_design/runs/ci_run/final/gds/gpu.gds
-            physical_design/runs/ci_run/final/metrics.json
-            physical_design/runs/ci_run/final/metrics.csv
-            physical_design/runs/ci_run/final/nl/gpu.nl.v
-            physical_design/runs/ci_run/reports/
+            physical_design/runs/${{ env.RUN_TAG }}/final/
+          retention-days: 30
+
+      - name: Upload flow logs and reports (kept on failure too)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xgpu-librelane-logs
+          path: |
+            physical_design/runs/${{ env.RUN_TAG }}/flow.log
+            physical_design/runs/${{ env.RUN_TAG }}/warning.log
+            physical_design/runs/${{ env.RUN_TAG }}/error.log
+            physical_design/runs/${{ env.RUN_TAG }}/resolved.json
+            physical_design/runs/${{ env.RUN_TAG }}/*/reports/
+            physical_design/runs/${{ env.RUN_TAG }}/*/*.log
+          if-no-files-found: warn
           retention-days: 14

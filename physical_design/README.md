@@ -1,114 +1,82 @@
-# XGPU Physical Design (SKY130 / Yosys / OpenROAD / OpenLane 2)
+# XGPU Physical Design (SKY130 / Yosys / OpenROAD / LibreLane)
 
-This directory configures an initial, reproducible digital RTL-to-GDSII physical-design flow for the [Xgpu](https://github.com/ReyanshBarmeda/Xgpu) top-level module (`gpu` in [`src/gpu.sv`](https://github.com/ReyanshBarmeda/Xgpu/blob/main/src/gpu.sv)) targeting the open-source **SKY130** (`sky130A` / `sky130_fd_sc_hd`) PDK.
+This directory holds the RTL-to-GDSII flow for the XGPU **tapeout top**, `xgpu_chip` ([`src/xgpu_chip.sv`](../src/xgpu_chip.sv)), targeting the open-source **SKY130** (`sky130A` / `sky130_fd_sc_hd`) PDK. The flow runs in CI ([`.github/workflows/openroad.yml`](../.github/workflows/openroad.yml)) with [LibreLane](https://github.com/librelane/librelane) `3.0.17`.
 
-> **Status:** Configuration and CI workflows are prepared for reproducible execution. No synthesis area/cell-count numbers or physical-design results are fabricated here; run the commands below (or trigger `.github/workflows/openroad.yml`) to generate actual reports and GDSII. **XGPU is not tapeout-ready** (see [Blockers Before Fabrication](#blockers-before-fabrication)).
+> **Status:** the RTL passes simulation, Yosys `check -assert`, LibreLane lint/synthesis/SDC checks, and pre-layout OpenSTA at all three corners. Place & route, DRC, LVS and antenna signoff run in CI and have **not** been run by hand; the first green `openroad.yml` run (with `final/gds/xgpu_chip.gds` uploaded) is the gate for "ready to submit". See [Before You Submit](#before-you-submit).
+
+## Why a separate chip top
+
+The bare `gpu` module needs 183 signal pins (external program and data memory buses), which fits no shuttle. `xgpu_chip` wraps the unmodified `gpu` core with:
+
+- on-chip program memory (64 x 16-bit) and data memory (64 x 8-bit), built from flip-flops (no SRAM macros, no hard IP; depth is a parameter, up to 256 entries each),
+- a 4-wire SPI host port (`spi_sck`, `spi_cs_n`, `spi_mosi`, `spi_miso`), plus `clk`, `rst_n` and two status outputs `done` and `busy`: **8 signal pins**.
+
+### SPI host protocol (mode 0, MSB first, one command per chip-select frame)
+
+| Opcode | Command | Notes |
+| :--- | :--- | :--- |
+| `0x01 addr {hi lo}*` | Write program memory | 16-bit words, address auto-increments |
+| `0x02 addr {byte}*` | Write data memory | address auto-increments |
+| `0x03 addr {x}*` | Read data memory | the byte for each following slot is returned on MISO |
+| `0x04 count` | Write device control register | thread count |
+| `0x05 value` | Start | `value[0] = 1` starts the kernel |
+| `0x07 {x}` | Read status | `{6'b0, busy, done}` |
+| `0x08` | Soft reset | clears `done` and the thread count, program memory is kept |
+
+Memory and thread-count writes are ignored while `busy` is high. The SPI clock must be slower than `clk / 10` (2.5 MHz at the 25 MHz system clock). Typical sequence: reset, write program, write data, write thread count, start, poll status until `done`, read data, soft reset before the next kernel. [`test/test_chip_spi.py`](../test/test_chip_spi.py) exercises all of this.
 
 ## Files in `physical_design/`
 
 | File | Purpose |
 | :--- | :--- |
-| `prepare_rtl.sh` | Converts all 12 `src/*.sv` modules into Verilog-2005 (`physical_design/build/gpu_sv2v.v`) via `sv2v`, avoiding the root `Makefile`'s `-I src/*` argument bug. |
-| `config.mk` | [OpenROAD-flow-scripts (ORFS)](https://openroad-flow-scripts.readthedocs.io/en/latest/user/FlowVariables.html) design configuration targeting `sky130hd`. |
-| `config.json` | [OpenLane 2](https://github.com/chipfoundry/openlane2) (`Classic` flow) configuration targeting `sky130A` / `sky130_fd_sc_hd`. |
-| `constraint.sdc` | Realistic timing and I/O constraints (40 MHz / 25.0 ns initial clock target, I/O delays, max fanout/transition, capacitive load). |
-| `pin_order.cfg` | Die-edge pin placement grouping all 183 top-level signal pins across North (control/clk/rst), West (program memory), East (data read), and South (data write). |
-| `synth.ys` | Standalone Yosys synthesis script producing cell counts (`reports/synth_stat.txt`) and gate-level netlist. |
-| `patches/rtl_hygiene.patch` | Optional minimal hygiene diff fixing the trailing comma in `src/dcr.sv` and the `sv2v -I src/*` bug in `Makefile` without changing GPU architecture. |
+| `prepare_rtl.sh` | Converts every `src/*.sv` module into one Verilog-2005 file (`physical_design/build/gpu_sv2v.v`) with `sv2v`. It contains both `gpu` (simulated by the original tests) and `xgpu_chip` (the tapeout top). |
+| `config.json` | LibreLane `Classic` flow configuration (`DESIGN_NAME = xgpu_chip`, `sky130A` / `sky130_fd_sc_hd`). DRC and LVS errors are fatal. |
+| `constraint.sdc` | 25 MHz (40 ns) clock, asynchronous SPI/reset inputs as false paths into their synchronizers, output delays, max fanout/transition, load. |
+| `pin_order.cfg` | Pin placement for the 8 signal pins (`IO_PIN_ORDER_CFG`). |
+| `synth.ys` | Standalone Yosys synthesis with `check -assert`, producing `reports/synth_stat.txt`. |
+| `config.mk` | Optional OpenROAD-flow-scripts configuration (not used by CI). |
 
-## Top-Level Architecture & Port Summary (Unchanged)
+## Timing
 
-The existing architecture in [`src/gpu.sv`](https://github.com/ReyanshBarmeda/Xgpu/blob/main/src/gpu.sv) is preserved without reducing cores, altering ISA behavior, inventing SRAM macros, or adding a fake GDDR5 PHY:
+The 40 ns clock is deliberate. Pre-layout OpenSTA on the Yosys-mapped netlist (ideal wires, no clock tree) gave, with a 25 ns clock: critical path about 10.9 ns at `tt_025C_1v80` and about 22.6 ns at `ss_100C_1v60`, i.e. only about 2.4 ns of slow-corner margin before routing parasitics and clock skew. 40 ns leaves about 17 ns. To go faster, lower `CLOCK_PERIOD` in `config.json` and `clk_period` in `constraint.sdc` together, and only after a clean signoff run. The 8 single-cycle `rs / rt` dividers in `alu.sv` dominate the critical path.
 
-- **Top module:** `gpu`
-- **Default parameters:** `NUM_CORES = 2`, `THREADS_PER_BLOCK = 4`, `DATA_MEM_ADDR_BITS = 8`, `DATA_MEM_DATA_BITS = 8`, `DATA_MEM_NUM_CHANNELS = 4`, `PROGRAM_MEM_ADDR_BITS = 8`, `PROGRAM_MEM_DATA_BITS = 16`, `PROGRAM_MEM_NUM_CHANNELS = 1`
-- **Total signal I/O pins:** **183** (13 host control/clk/reset + 26 program memory + 144 data memory)
-
-### External Memory Interfaces (Current RTL)
-
-The current RTL exposes simple synchronous valid/ready parallel buses (`program_mem_*` and `data_mem_*`) with 8-bit addresses (256-entry address space per interface). These are **behavioral/digital memory-controller interfaces**, not a GDDR5 bus.
-
-## Important GDDR5 Architectural Limitation
-
-The future XGPU system targets **2 GB of external GDDR5 memory**. A standard digital OpenROAD/OpenLane 2 flow on SKY130 **does not and cannot produce a functional GDDR5 PHY**. Four distinct engineering layers must be kept separate:
-
-1. **GDDR5 Memory Controller RTL (Digital):** Handles bank/row/column scheduling, refresh timers, command queues, and protocol state machines. This layer *can* be written in synthesizable RTL (and does not exist in XGPU yet—the current `controller.sv` is a simple multi-consumer valid/ready arbiter for 8-bit addresses).
-2. **GDDR5 PHY (High-Speed Mixed-Signal / Analog Hard IP):** Requires multi-Gbps differential signaling, DQ/WCK/CK phase-locked loops (PLLs/DLLs), write/read leveling, ZQ impedance calibration, ODT, and PVT-compensated high-speed transceivers. **SKY130 (130 nm CMOS) cannot meet GDDR5 multi-Gbps signaling rates or provide a foundry-qualified GDDR5 PHY.**
-3. **Physical I/O & Package Requirements:** GDDR5 requires high-pin-count flip-chip BGA packaging with controlled-impedance signal integrity, dedicated VDDQ/VSSQ power-delivery planes, and ESD-protected high-speed I/O pad rings—far beyond SKY130 wirebond packages.
-4. **External Memory Chips & PCB:** Requires GDDR5 SDRAM devices, length-matched impedance-controlled differential/single-ended PCB traces, termination networks, and multi-layer PDN design.
-
-## Legacy GDS Files (`gds/0/gpu.gds`, `gds/1/gpu.gds`)
-
-The repository contains `gds/0/gpu.gds` and `gds/1/gpu.gds`, but includes no accompanying DRC/LVS signoff logs, SPEF/STA timing reports, PDK version records, or flow configurations. Treat these files as **unverified historical artifacts**, not fabrication-ready layouts.
-
-## Exact Reproduction Commands
-
-### 1. Prepare Verilog-2005 RTL (`sv2v`)
+## Reproduce locally
 
 ```bash
-chmod +x physical_design/prepare_rtl.sh
+# 1. RTL conversion, simulation and synthesis check (needs sv2v, iverilog, cocotb 1.9.2, yosys)
+make test_matadd
+make test_matmul
+make test_chip_spi
+make synth
+
+# 2. Full flow (needs Docker)
+python3 -m pip install "librelane==3.0.17"
 ./physical_design/prepare_rtl.sh
+librelane --dockerized --pdk sky130A physical_design/config.json
 ```
 
-### 2. Standalone Yosys Synthesis (Cell Count & Optional SKY130 Area)
+On a runner or terminal with no TTY, put `--docker-no-tty` before `--dockerized` (the CI does).
 
-```bash
-mkdir -p physical_design/reports
-yosys -s physical_design/synth.ys | tee physical_design/reports/yosys_synth.log
-```
+## CI
 
-To map to SKY130 HD Liberty for µm² area estimation (requires `sky130A` installed via Volare):
+- **`simulation.yml`**: sv2v, Icarus Verilog and cocotb. Runs `test_matadd` (1 test), `test_matmul` (1 test) on the `gpu` core and `test_chip_spi` (8 tests) on `xgpu_chip`. Each step fails if a test fails or the expected number of tests did not run.
+- **`openroad.yml`**: Yosys synthesis job (no PDK), then the LibreLane job: installs the PDK revision that `librelane==3.0.17` expects, runs the flow in Docker, **fails if no GDSII is produced**, then fails on any blocking signoff metric (DRC, LVS, setup/hold, antenna) via `.github/scripts/signoff_summary.py`. The GDSII, netlist and metrics are uploaded as the `xgpu-sky130-tapeout-outputs` artifact; logs are uploaded even on failure.
 
-```bash
-export SKY130_HD_LIB="$HOME/.volare/sky130A/libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib"
-yosys -p "
-  read_verilog physical_design/build/gpu_sv2v.v;
-  hierarchy -check -top gpu;
-  synth -top gpu;
-  dfflibmap -liberty $SKY130_HD_LIB;
-  abc -liberty $SKY130_HD_LIB;
-  clean;
-  stat -liberty $SKY130_HD_LIB;
-  write_verilog -noattr physical_design/build/gpu_sky130_netlist.v
-" | tee physical_design/reports/yosys_sky130.log
-```
+## RTL fixes made for tapeout
 
-### 3. Full RTL-to-GDSII via OpenLane 2 (Recommended Reproducible Flow)
+- `scheduler.sv`: blocks with a thread count that is not a multiple of 4 hung forever, because the next PC was taken from the last thread even when it was disabled. It now uses the last active thread.
+- `alu.sv`: `CMP` compared unsigned values, so the "negative" flag could never mean "less than" and `BRn` only worked as "not equal". It now does a signed compare in `{n, z, p}` order. Division by zero now returns `0xFF` instead of an arbitrary value.
+- `gpu.sv`: the unused write side of the read-only program memory controller is tied off (undriven inputs fail `check -assert`).
+- Trailing commas in port and parameter lists (`core.sv`, `dcr.sv`, `fetcher.sv`, `gpu.sv`, `scheduler.sv`) removed.
 
-Using Docker ([OpenLane 2 documentation](https://openlane2.readthedocs.io/en/latest/getting_started/migrants/index.html)):
+## Before You Submit
 
-```bash
-python3 -m pip install --upgrade "openlane==2.2.9"
-./physical_design/prepare_rtl.sh
-openlane --dockerized --pdk sky130A physical_design/config.json
-```
+1. **Get one green `openroad.yml` run** and read the signoff summary on the run page. Timing, DRC, LVS and antenna have not been run by hand, so expect to adjust utilization or the clock if the first run reports violations.
+2. **Pick a shuttle that fits.** Cell area after synthesis is about 0.26 mm² (about 21,400 cells), far too big for Tiny Tapeout tiles. Check the current user-area, pin-count and I/O-voltage rules of the shuttle you choose, and run its precheck on the final GDSII. Shuttle wrappers (for example a Caravel-style harness) add their own pin mapping and constraints that this repo does not include.
+3. **I/O pads and ESD:** `xgpu_chip` exposes plain logic pins. If your shuttle expects pad cells or a padframe, they must be added around this top.
+4. **Silicon-level risks not covered by simulation:** the SPI inputs are asynchronous and use 2-3 flop synchronizers (no multi-corner metastability analysis); reset is synchronized internally. Review these before committing to a run.
+5. **GDDR5 is out of scope.** A SKY130 digital flow cannot produce a GDDR5 PHY, and the current `controller.sv` is a simple valid/ready arbiter, not a DRAM controller.
 
-Using Nix (Linux/macOS):
+## Legacy GDS files (`gds/0/gpu.gds`, `gds/1/gpu.gds`)
 
-```bash
-./physical_design/prepare_rtl.sh
-nix run github:chipfoundry/openlane2 -- --pdk sky130A physical_design/config.json
-```
-
-### 4. Full RTL-to-GDSII via OpenROAD-flow-scripts (ORFS)
-
-From a cloned [`OpenROAD-flow-scripts/flow`](https://openroad-flow-scripts.readthedocs.io/en/latest/tutorials/FlowTutorial.html) directory:
-
-```bash
-./path/to/Xgpu/physical_design/prepare_rtl.sh
-make DESIGN_CONFIG=/absolute/path/to/Xgpu/physical_design/config.mk
-```
-
-## Budget (₹10,000) & Educational Fabrication Reality
-
-- **Open-source EDA toolchain:** ₹0 (Yosys, OpenROAD, OpenLane 2, Icarus Verilog, `sv2v`, Cocotb, KLayout, Magic, Netgen, and SKY130 PDK are free and open-source).
-- **Shuttle / MPW cost:** According to the [Tiny Tapeout Pricing Calculator](https://app.tinytapeout.com/calculator), a single SKY130 digital tile is **€70** (~₹6,500 tile-only; €385 / ~₹35,000+ with DevKit PCB and shipping). However, 1 Tiny Tapeout tile provides only 24 user I/O pins and ~1,000 gates, whereas XGPU currently uses **183 I/O pins** plus 8 combinational dividers and 1,024 register-file flip-flops.
-- **Practical path within ₹10,000:** Keep all RTL-to-GDSII verification on free open-source tools + GitHub Actions, then apply for academic/educational MPW grants or Tiny Tapeout scholarships (after adding a serial/multiplexed I/O wrapper or Caravel/Wishbone bus bridge if targeting a pin-constrained shuttle).
-
-## Blockers Before Fabrication
-
-1. **Unexecuted physical verification:** Full OpenLane 2 / OpenROAD synthesis, STA (setup/hold across PVT corners), Magic/KLayout DRC, Netgen LVS, and antenna checks must run and pass cleanly on the target PDK.
-2. **Pin count & padframe:** 183 raw signal pins require either a full padframe + package selection or a bus bridge (e.g., Wishbone/AXI-Lite/SPI) to fit educational shuttle I/O limits (such as Caravel's 38 GPIOs or Tiny Tapeout's 24 IOs).
-3. **Combinational dividers (`alu.sv`):** 8 instances of single-cycle `rs / rt` will dominate area and critical path; pipelining or sharing a multi-cycle divider is recommended before timing-critical tapeout, and divide-by-zero behavior should be explicitly defined.
-4. **Reset & synthesis hygiene:** `controller.sv` assigns scalar `0` to unpacked arrays and mixes blocking/non-blocking assignments; `dcr.sv` has a trailing port comma; 10 modules use `input reg` port syntax.
-5. **External GDDR5 architecture:** Requires a completely different process node, licensed/custom high-speed PHY IP, flip-chip BGA package, and PCB beyond SKY130 and a ₹10,000 budget.
+These come with no DRC/LVS logs, timing reports, PDK version record or flow configuration. Treat them as **unverified historical artifacts**, not fabrication-ready layouts.
