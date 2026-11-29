@@ -40,9 +40,16 @@ def main() -> int:
     with open(sys.argv[1]) as handle:
         metrics = json.load(handle)
 
-    blocking = {k: v for k, v in metrics.items() if BLOCKING.search(k) and is_nonzero(v)}
+    # `route__drc_errors__iter:N` are per-iteration counts of the detailed router (they start high
+    # and converge to 0); only the final value (`route__drc_errors`) and the signoff DRC count.
+    def is_final(key: str) -> bool:
+        return "__iter:" not in key
+
+    blocking = {
+        k: v for k, v in metrics.items() if BLOCKING.search(k) and is_final(k) and is_nonzero(v)
+    }
     warnings = {k: v for k, v in metrics.items() if WARNING.search(k) and is_nonzero(v)}
-    checked = [k for k in metrics if BLOCKING.search(k)]
+    checked = [k for k in metrics if BLOCKING.search(k) and is_final(k)]
 
     lines = ["### Signoff summary", ""]
     lines.append(f"- Blocking metrics checked: {len(checked)}")
