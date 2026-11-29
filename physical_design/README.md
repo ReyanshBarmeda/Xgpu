@@ -1,0 +1,82 @@
+# XGPU Physical Design (SKY130 / Yosys / OpenROAD / LibreLane)
+
+This directory holds the RTL-to-GDSII flow for the XGPU **tapeout top**, `xgpu_chip` ([`src/xgpu_chip.sv`](../src/xgpu_chip.sv)), targeting the open-source **SKY130** (`sky130A` / `sky130_fd_sc_hd`) PDK. The flow runs in CI ([`.github/workflows/openroad.yml`](../.github/workflows/openroad.yml)) with [LibreLane](https://github.com/librelane/librelane) `3.0.17`.
+
+> **Status:** the RTL passes simulation, Yosys `check -assert`, LibreLane lint/synthesis/SDC checks, and pre-layout OpenSTA at all three corners. Place & route, DRC, LVS and antenna signoff run in CI and have **not** been run by hand; the first green `openroad.yml` run (with `final/gds/xgpu_chip.gds` uploaded) is the gate for "ready to submit". See [Before You Submit](#before-you-submit).
+
+## Why a separate chip top
+
+The bare `gpu` module needs 183 signal pins (external program and data memory buses), which fits no shuttle. `xgpu_chip` wraps the unmodified `gpu` core with:
+
+- on-chip program memory (64 x 16-bit) and data memory (64 x 8-bit), built from flip-flops (no SRAM macros, no hard IP; depth is a parameter, up to 256 entries each),
+- a 4-wire SPI host port (`spi_sck`, `spi_cs_n`, `spi_mosi`, `spi_miso`), plus `clk`, `rst_n` and two status outputs `done` and `busy`: **8 signal pins**.
+
+### SPI host protocol (mode 0, MSB first, one command per chip-select frame)
+
+| Opcode | Command | Notes |
+| :--- | :--- | :--- |
+| `0x01 addr {hi lo}*` | Write program memory | 16-bit words, address auto-increments |
+| `0x02 addr {byte}*` | Write data memory | address auto-increments |
+| `0x03 addr {x}*` | Read data memory | the byte for each following slot is returned on MISO |
+| `0x04 count` | Write device control register | thread count |
+| `0x05 value` | Start | `value[0] = 1` starts the kernel |
+| `0x07 {x}` | Read status | `{6'b0, busy, done}` |
+| `0x08` | Soft reset | clears `done` and the thread count, program memory is kept |
+
+Memory and thread-count writes are ignored while `busy` is high. The SPI clock must be slower than `clk / 10` (2.5 MHz at the 25 MHz system clock). Typical sequence: reset, write program, write data, write thread count, start, poll status until `done`, read data, soft reset before the next kernel. [`test/test_chip_spi.py`](../test/test_chip_spi.py) exercises all of this.
+
+## Files in `physical_design/`
+
+| File | Purpose |
+| :--- | :--- |
+| `prepare_rtl.sh` | Converts every `src/*.sv` module into one Verilog-2005 file (`physical_design/build/gpu_sv2v.v`) with `sv2v`. It contains both `gpu` (simulated by the original tests) and `xgpu_chip` (the tapeout top). |
+| `config.json` | LibreLane `Classic` flow configuration (`DESIGN_NAME = xgpu_chip`, `sky130A` / `sky130_fd_sc_hd`). DRC and LVS errors are fatal. |
+| `constraint.sdc` | 25 MHz (40 ns) clock, asynchronous SPI/reset inputs as false paths into their synchronizers, output delays, max fanout/transition, load. |
+| `pin_order.cfg` | Pin placement for the 8 signal pins (`IO_PIN_ORDER_CFG`). |
+| `synth.ys` | Standalone Yosys synthesis with `check -assert`, producing `reports/synth_stat.txt`. |
+| `config.mk` | Optional OpenROAD-flow-scripts configuration (not used by CI). |
+
+## Timing
+
+The 40 ns clock is deliberate. Pre-layout OpenSTA on the Yosys-mapped netlist (ideal wires, no clock tree) gave, with a 25 ns clock: critical path about 10.9 ns at `tt_025C_1v80` and about 22.6 ns at `ss_100C_1v60`, i.e. only about 2.4 ns of slow-corner margin before routing parasitics and clock skew. 40 ns leaves about 17 ns. To go faster, lower `CLOCK_PERIOD` in `config.json` and `clk_period` in `constraint.sdc` together, and only after a clean signoff run. The 8 single-cycle `rs / rt` dividers in `alu.sv` dominate the critical path.
+
+## Reproduce locally
+
+```bash
+# 1. RTL conversion, simulation and synthesis check (needs sv2v, iverilog, cocotb 1.9.2, yosys)
+make test_matadd
+make test_matmul
+make test_chip_spi
+make synth
+
+# 2. Full flow (needs Docker)
+python3 -m pip install "librelane==3.0.17"
+./physical_design/prepare_rtl.sh
+librelane --dockerized --pdk sky130A physical_design/config.json
+```
+
+On a runner or terminal with no TTY, put `--docker-no-tty` before `--dockerized` (the CI does).
+
+## CI
+
+- **`simulation.yml`**: sv2v, Icarus Verilog and cocotb. Runs `test_matadd` (1 test), `test_matmul` (1 test) on the `gpu` core and `test_chip_spi` (8 tests) on `xgpu_chip`. Each step fails if a test fails or the expected number of tests did not run.
+- **`openroad.yml`**: Yosys synthesis job (no PDK), then the LibreLane job: installs the PDK revision that `librelane==3.0.17` expects, runs the flow in Docker, **fails if no GDSII is produced**, then fails on any blocking signoff metric (DRC, LVS, setup/hold, antenna) via `.github/scripts/signoff_summary.py`. The GDSII, netlist and metrics are uploaded as the `xgpu-sky130-tapeout-outputs` artifact; logs are uploaded even on failure.
+
+## RTL fixes made for tapeout
+
+- `scheduler.sv`: blocks with a thread count that is not a multiple of 4 hung forever, because the next PC was taken from the last thread even when it was disabled. It now uses the last active thread.
+- `alu.sv`: `CMP` compared unsigned values, so the "negative" flag could never mean "less than" and `BRn` only worked as "not equal". It now does a signed compare in `{n, z, p}` order. Division by zero now returns `0xFF` instead of an arbitrary value.
+- `gpu.sv`: the unused write side of the read-only program memory controller is tied off (undriven inputs fail `check -assert`).
+- Trailing commas in port and parameter lists (`core.sv`, `dcr.sv`, `fetcher.sv`, `gpu.sv`, `scheduler.sv`) removed.
+
+## Before You Submit
+
+1. **Get one green `openroad.yml` run** and read the signoff summary on the run page. Timing, DRC, LVS and antenna have not been run by hand, so expect to adjust utilization or the clock if the first run reports violations.
+2. **Pick a shuttle that fits.** Cell area after synthesis is about 0.26 mm² (about 21,400 cells), far too big for Tiny Tapeout tiles. Check the current user-area, pin-count and I/O-voltage rules of the shuttle you choose, and run its precheck on the final GDSII. Shuttle wrappers (for example a Caravel-style harness) add their own pin mapping and constraints that this repo does not include.
+3. **I/O pads and ESD:** `xgpu_chip` exposes plain logic pins. If your shuttle expects pad cells or a padframe, they must be added around this top.
+4. **Silicon-level risks not covered by simulation:** the SPI inputs are asynchronous and use 2-3 flop synchronizers (no multi-corner metastability analysis); reset is synchronized internally. Review these before committing to a run.
+5. **GDDR5 is out of scope.** A SKY130 digital flow cannot produce a GDDR5 PHY, and the current `controller.sv` is a simple valid/ready arbiter, not a DRAM controller.
+
+## Legacy GDS files (`gds/0/gpu.gds`, `gds/1/gpu.gds`)
+
+These come with no DRC/LVS logs, timing reports, PDK version record or flow configuration. Treat them as **unverified historical artifacts**, not fabrication-ready layouts.

@@ -35,8 +35,9 @@ module alu (
             // Calculate alu_out when core_state = EXECUTE
             if (core_state == 3'b101) begin 
                 if (decoded_alu_output_mux == 1) begin 
-                    // Set values to compare with NZP register in alu_out[2:0]
-                    alu_out_reg <= {5'b0, (rs - rt > 0), (rs - rt == 0), (rs - rt < 0)};
+                    // Set values to compare with NZP register in alu_out[2:0] = {n, z, p}
+                    // n: rs < rt, z: rs == rt, p: rs > rt (signed 8-bit compare)
+                    alu_out_reg <= {5'b0, ($signed(rs) < $signed(rt)), (rs == rt), ($signed(rs) > $signed(rt))};
                 end else begin 
                     // Execute the specified arithmetic instruction
                     case (decoded_alu_arithmetic_mux)
@@ -49,8 +50,10 @@ module alu (
                         MUL: begin 
                             alu_out_reg <= rs * rt;
                         end
-                        DIV: begin 
-                            alu_out_reg <= rs / rt;
+                        DIV: begin
+                            // Divide by zero is defined to return all ones (as in RISC-V),
+                            // so silicon never depends on an arbitrary divider output
+                            alu_out_reg <= (rt == 8'd0) ? 8'hFF : (rs / rt);
                         end
                     endcase
                 end

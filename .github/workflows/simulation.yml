@@ -1,0 +1,110 @@
+name: XGPU Functional Simulation
+
+on:
+  push:
+    branches: ["main", "feat/**", "fix/**"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# `shell: bash` makes every run step use `bash -eo pipefail`, so a failing command
+# in front of `| tee` fails the step instead of being hidden by tee's exit code.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  cocotb-simulation:
+    name: sv2v + Icarus Verilog + Cocotb Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    env:
+      SV2V_VERSION: "v0.0.12"
+      COCOTB_VERSION: "1.9.2"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Icarus Verilog and system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends iverilog unzip curl
+
+      - name: Install pinned sv2v (${{ env.SV2V_VERSION }})
+        run: |
+          curl -fsSL "https://github.com/zachjs/sv2v/releases/download/${SV2V_VERSION}/sv2v-Linux.zip" -o /tmp/sv2v.zip
+          unzip -q /tmp/sv2v.zip -d /tmp/sv2v
+          sudo install -m 0755 /tmp/sv2v/sv2v-Linux/sv2v /usr/local/bin/sv2v
+          sv2v --version
+
+      - name: Install pinned Cocotb (${{ env.COCOTB_VERSION }})
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install "cocotb==${COCOTB_VERSION}" pytest
+
+      - name: Convert SystemVerilog RTL with sv2v and compile both tops with Icarus Verilog
+        run: |
+          mkdir -p build sim_reports
+          chmod +x physical_design/prepare_rtl.sh
+          ./physical_design/prepare_rtl.sh | tee sim_reports/sv2v.log
+          {
+            echo '`timescale 1ns/1ns'
+            cat physical_design/build/gpu_sv2v.v
+          } > build/gpu.v
+          # Bare GPU core (original tests) and the tapeout top (SPI tests)
+          iverilog -Wall -g2012 -s gpu -o build/sim.vvp build/gpu.v 2>&1 | tee sim_reports/iverilog_compile_gpu.log
+          iverilog -Wall -g2012 -s xgpu_chip -o build/sim_chip.vvp build/gpu.v 2>&1 | tee sim_reports/iverilog_compile_chip.log
+
+      - name: Run Cocotb test_matadd (gpu core)
+        run: |
+          export LIBPYTHON_LOC="$(cocotb-config --libpython)"
+          export PYTHONPATH="${PWD}:${PYTHONPATH:-}"
+          rm -f results.xml
+          MODULE=test.test_matadd \
+            vvp -M "$(cocotb-config --prefix)/cocotb/libs" -m libcocotbvpi_icarus build/sim.vvp \
+            2>&1 | tee sim_reports/test_matadd.log
+          cp results.xml sim_reports/results_matadd.xml
+          python3 .github/scripts/check_cocotb_results.py sim_reports/results_matadd.xml test_matadd 1
+
+      - name: Run Cocotb test_matmul (gpu core)
+        run: |
+          export LIBPYTHON_LOC="$(cocotb-config --libpython)"
+          export PYTHONPATH="${PWD}:${PYTHONPATH:-}"
+          rm -f results.xml
+          MODULE=test.test_matmul \
+            vvp -M "$(cocotb-config --prefix)/cocotb/libs" -m libcocotbvpi_icarus build/sim.vvp \
+            2>&1 | tee sim_reports/test_matmul.log
+          cp results.xml sim_reports/results_matmul.xml
+          python3 .github/scripts/check_cocotb_results.py sim_reports/results_matmul.xml test_matmul 1
+
+      - name: Run Cocotb test_chip_spi (xgpu_chip tapeout top)
+        run: |
+          export LIBPYTHON_LOC="$(cocotb-config --libpython)"
+          export PYTHONPATH="${PWD}:${PYTHONPATH:-}"
+          rm -f results.xml
+          MODULE=test.test_chip_spi \
+            vvp -M "$(cocotb-config --prefix)/cocotb/libs" -m libcocotbvpi_icarus build/sim_chip.vvp \
+            2>&1 | tee sim_reports/test_chip_spi.log
+          cp results.xml sim_reports/results_chip_spi.xml
+          python3 .github/scripts/check_cocotb_results.py sim_reports/results_chip_spi.xml test_chip_spi 8
+
+      - name: Upload simulation logs and reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xgpu-simulation-reports
+          path: |
+            sim_reports/
+            test/logs/
+          retention-days: 14

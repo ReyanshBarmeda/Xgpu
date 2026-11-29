@@ -14,7 +14,7 @@
 // > Technically, different instructions can branch to different PCs, requiring "branch divergence." In
 //   this minimal implementation, we assume no branch divergence (naive approach for simplicity)
 module scheduler #(
-    parameter THREADS_PER_BLOCK = 4,
+    parameter THREADS_PER_BLOCK = 4
 ) (
     input wire clk,
     input wire reset,
@@ -28,6 +28,9 @@ module scheduler #(
     // Memory Access State
     input reg [2:0] fetcher_state,
     input reg [1:0] lsu_state [THREADS_PER_BLOCK-1:0],
+
+    // Number of active threads in this block (a partial last block has fewer than THREADS_PER_BLOCK)
+    input wire [$clog2(THREADS_PER_BLOCK):0] thread_count,
 
     // Current & Next PC
     output reg [7:0] current_pc,
@@ -46,6 +49,12 @@ module scheduler #(
         UPDATE = 3'b110,      // Update registers, NZP, and PC
         DONE = 3'b111;        // Done executing this block
     
+    // With no branch divergence all active threads agree on the next PC, so take it from the last
+    // ACTIVE thread. Disabled threads never update their PC, so using index THREADS_PER_BLOCK-1
+    // would reload PC 0 forever on a partial block (thread count not a multiple of the block size).
+    wire [$clog2(THREADS_PER_BLOCK)-1:0] last_active_thread =
+        (thread_count == 0) ? 0 : thread_count - 1;
+
     always @(posedge clk) begin 
         if (reset) begin
             current_pc <= 0;
@@ -101,7 +110,7 @@ module scheduler #(
                         core_state <= DONE;
                     end else begin 
                         // TODO: Branch divergence. For now assume all next_pc converge
-                        current_pc <= next_pc[THREADS_PER_BLOCK-1];
+                        current_pc <= next_pc[last_active_thread];
 
                         // Update is synchronous so we move on after one cycle
                         core_state <= FETCH;
