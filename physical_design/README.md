@@ -2,7 +2,7 @@
 
 This directory holds the RTL-to-GDSII flow for the XGPU **tapeout top**, `xgpu_chip` ([`src/xgpu_chip.sv`](../src/xgpu_chip.sv)), targeting the open-source **SKY130** (`sky130A` / `sky130_fd_sc_hd`) PDK. The flow runs in CI ([`.github/workflows/openroad.yml`](../.github/workflows/openroad.yml)) with [LibreLane](https://github.com/librelane/librelane) `3.0.17`.
 
-> **Status:** the RTL passes simulation, Yosys `check -assert`, LibreLane lint/synthesis/SDC checks, and pre-layout OpenSTA at all three corners. Place & route, DRC, LVS and antenna signoff run in CI and have **not** been run by hand; the first green `openroad.yml` run (with `final/gds/xgpu_chip.gds` uploaded) is the gate for "ready to submit". See [Before You Submit](#before-you-submit).
+> **Status:** the CI LibreLane run completes all 80 stages and produces `final/gds/xgpu_chip.gds`. In that run Magic DRC, KLayout DRC and LVS are clean, setup slack is about +13 ns and hold slack about +0.07 ns (`timing__setup__ws`, `timing__hold__ws`). The remaining work is choosing a shuttle and its precheck, see [Before You Submit](#before-you-submit). The `openroad.yml` job fails on any blocking signoff metric, so a green run is the gate.
 
 ## Why a separate chip top
 
@@ -71,7 +71,7 @@ On a runner or terminal with no TTY, put `--docker-no-tty` before `--dockerized`
 
 ## Before You Submit
 
-1. **Get one green `openroad.yml` run** and read the signoff summary on the run page. Timing, DRC, LVS and antenna have not been run by hand, so expect to adjust utilization or the clock if the first run reports violations.
+1. **Confirm a green `openroad.yml` run** and read the signoff summary on the run page. The die is about 0.88 x 0.89 mm and the flow inserts about 27,000 antenna diodes; check these against your shuttle's area limit.
 2. **Pick a shuttle that fits.** Cell area after synthesis is about 0.26 mm² (about 21,400 cells), far too big for Tiny Tapeout tiles. Check the current user-area, pin-count and I/O-voltage rules of the shuttle you choose, and run its precheck on the final GDSII. Shuttle wrappers (for example a Caravel-style harness) add their own pin mapping and constraints that this repo does not include.
 3. **I/O pads and ESD:** `xgpu_chip` exposes plain logic pins. If your shuttle expects pad cells or a padframe, they must be added around this top.
 4. **Silicon-level risks not covered by simulation:** the SPI inputs are asynchronous and use 2-3 flop synchronizers (no multi-corner metastability analysis); reset is synchronized internally. Review these before committing to a run.
