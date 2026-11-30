@@ -6,7 +6,9 @@
 // > In this minimal implementation, the ALU supports the 4 basic arithmetic operations
 // > Each thread in each core has it's own ALU
 // > ADD, SUB, MUL, DIV instructions are all executed here
-module alu (
+module alu #(
+    parameter ENABLE_DIV = 1  // 0 removes the combinational divider (DIV then returns 8'hFF, as for divide by zero)
+) (
     input wire clk,
     input wire reset,
     input wire enable, // If current block has less threads then block size, some ALUs will be inactive
@@ -53,7 +55,7 @@ module alu (
                         DIV: begin
                             // Divide by zero is defined to return all ones (as in RISC-V),
                             // so silicon never depends on an arbitrary divider output
-                            alu_out_reg <= (rt == 8'd0) ? 8'hFF : (rs / rt);
+                            alu_out_reg <= (ENABLE_DIV == 0 || rt == 8'd0) ? 8'hFF : (rs / rt);
                         end
                     endcase
                 end

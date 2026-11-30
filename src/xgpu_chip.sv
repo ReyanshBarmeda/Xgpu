@@ -23,7 +23,11 @@
 // until done -> read data -> soft reset before the next kernel.
 module xgpu_chip #(
     parameter PROG_ADDR_BITS = 6,   // Program memory depth = 2**PROG_ADDR_BITS instructions (<= 8)
-    parameter DATA_ADDR_BITS = 6    // Data memory depth = 2**DATA_ADDR_BITS bytes (<= 8)
+    parameter DATA_ADDR_BITS = 6,   // Data memory depth = 2**DATA_ADDR_BITS bytes (<= 8)
+    parameter NUM_CORES = 2,        // Compute cores
+    parameter THREADS_PER_BLOCK = 4, // Threads per core (>= 2)
+    parameter DATA_CHANNELS = 4,    // Concurrent data memory channels (<= NUM_CORES * THREADS_PER_BLOCK)
+    parameter ENABLE_DIV = 1        // 0 removes the combinational dividers (DIV returns 8'hFF)
 ) (
     input wire clk,
     input wire rst_n,               // Asynchronous, active low (synchronized internally)
@@ -38,7 +42,6 @@ module xgpu_chip #(
 );
     localparam PROG_DEPTH = 1 << PROG_ADDR_BITS;
     localparam DATA_DEPTH = 1 << DATA_ADDR_BITS;
-    localparam DATA_CHANNELS = 4;
 
     localparam OP_WR_PROG    = 8'h01,
         OP_WR_DATA    = 8'h02,
@@ -113,8 +116,9 @@ module xgpu_chip #(
         .PROGRAM_MEM_ADDR_BITS(8),
         .PROGRAM_MEM_DATA_BITS(16),
         .PROGRAM_MEM_NUM_CHANNELS(1),
-        .NUM_CORES(2),
-        .THREADS_PER_BLOCK(4)
+        .NUM_CORES(NUM_CORES),
+        .THREADS_PER_BLOCK(THREADS_PER_BLOCK),
+        .ENABLE_DIV(ENABLE_DIV)
     ) gpu_instance (
         .clk(clk),
         .reset(gpu_reset),

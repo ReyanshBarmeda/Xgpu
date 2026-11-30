@@ -25,6 +25,14 @@ The bare `gpu` module needs 183 signal pins (external program and data memory bu
 
 Memory and thread-count writes are ignored while `busy` is high. The SPI clock must be slower than `clk / 10` (2.5 MHz at the 25 MHz system clock). Typical sequence: reset, write program, write data, write thread count, start, poll status until `done`, read data, soft reset before the next kernel. [`test/test_chip_spi.py`](../test/test_chip_spi.py) exercises all of this.
 
+## Tiny Tapeout variant (`tt_um_xgpu_tiny`)
+
+The full chip is about 0.26 mm² of cells, far above a few Tiny Tapeout tiles (one tile is about 160 x 100 µm). [`src/tt_um_xgpu_tiny.sv`](../src/tt_um_xgpu_tiny.sv) wraps the same `xgpu_chip` in the standard Tiny Tapeout pins with a much smaller configuration: 1 core, 2 threads per core, 1 data memory channel, 16 instruction words, 16 data bytes and no divider (`DIV` returns `0xFF`). Synthesized it is about 50,000-60,000 µm² of cells (roughly 4x smaller than the full chip). The SPI protocol is unchanged.
+
+- `physical_design/tt/config.json` and `constraint.sdc`: LibreLane config with a fixed die area; CI generates the 3x2, 4x2 and 6x2 die variants from it (`tiny-*` entries of the `librelane-sky130` job) and reports which sizes place, route and pass DRC/LVS. This is an estimate: Tiny Tapeout uses its own power grid and pin template.
+- `tinytapeout/`: `info.yaml`, `docs/info.md` and the generated `src/tt_um_xgpu_tiny.v` to copy into a Tiny Tapeout project (see `tinytapeout/README.md`).
+- Tests: `make test_tt_tiny` (6 cocotb tests through the TT pins).
+
 ## Files in `physical_design/`
 
 | File | Purpose |

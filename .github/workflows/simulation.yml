@@ -65,6 +65,8 @@ jobs:
           # Bare GPU core (original tests) and the tapeout top (SPI tests)
           iverilog -Wall -g2012 -s gpu -o build/sim.vvp build/gpu.v 2>&1 | tee sim_reports/iverilog_compile_gpu.log
           iverilog -Wall -g2012 -s xgpu_chip -o build/sim_chip.vvp build/gpu.v 2>&1 | tee sim_reports/iverilog_compile_chip.log
+          # Small Tiny Tapeout variant (1 core, 2 threads, 16 words, 16 bytes, no divider)
+          iverilog -Wall -g2012 -s tt_um_xgpu_tiny -o build/sim_tt.vvp build/gpu.v 2>&1 | tee sim_reports/iverilog_compile_tt.log
 
       - name: Run Cocotb test_matadd (gpu core)
         run: |
@@ -98,6 +100,22 @@ jobs:
             2>&1 | tee sim_reports/test_chip_spi.log
           cp results.xml sim_reports/results_chip_spi.xml
           python3 .github/scripts/check_cocotb_results.py sim_reports/results_chip_spi.xml test_chip_spi 8
+
+      - name: Run Cocotb test_tt_tiny (Tiny Tapeout variant)
+        run: |
+          export LIBPYTHON_LOC="$(cocotb-config --libpython)"
+          export PYTHONPATH="${PWD}:${PYTHONPATH:-}"
+          rm -f results.xml
+          MODULE=test.test_tt_tiny \
+            vvp -M "$(cocotb-config --prefix)/cocotb/libs" -m libcocotbvpi_icarus build/sim_tt.vvp \
+            2>&1 | tee sim_reports/test_tt_tiny.log
+          cp results.xml sim_reports/results_tt_tiny.xml
+          python3 .github/scripts/check_cocotb_results.py sim_reports/results_tt_tiny.xml test_tt_tiny 6
+
+      - name: Check the generated Tiny Tapeout source is up to date
+        run: |
+          ./tinytapeout/build.sh
+          git diff --exit-code -- tinytapeout/src
 
       - name: Upload simulation logs and reports
         if: always()
