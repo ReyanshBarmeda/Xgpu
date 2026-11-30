@@ -112,21 +112,25 @@ jobs:
           - name: full
             design: xgpu_chip
             config: physical_design/config.json
+            runs_dir: physical_design/runs
             die: ""
             required: true
           - name: tiny-4x2
             design: tt_um_xgpu_tiny
             config: physical_design/tt/config_4x2.json
+            runs_dir: physical_design/tt/runs
             die: "0, 0, 640, 200"
             required: false
           - name: tiny-3x2
             design: tt_um_xgpu_tiny
             config: physical_design/tt/config_3x2.json
+            runs_dir: physical_design/tt/runs
             die: "0, 0, 480, 200"
             required: false
           - name: tiny-6x2
             design: tt_um_xgpu_tiny
             config: physical_design/tt/config_6x2.json
+            runs_dir: physical_design/tt/runs
             die: "0, 0, 960, 200"
             required: false
     env:
@@ -214,7 +218,7 @@ jobs:
 
       - name: Check GDSII exists and signoff is clean
         run: |
-          FINAL="physical_design/runs/${RUN_TAG}/final"
+          FINAL="${{ matrix.runs_dir }}/${RUN_TAG}/final"
           GDS_PATH="${FINAL}/gds/${DESIGN_NAME}.gds"
           if [[ ! -s "${GDS_PATH}" ]]; then
             echo "::error::No GDSII produced at ${GDS_PATH}"
@@ -236,7 +240,7 @@ jobs:
         with:
           name: xgpu-sky130-outputs-${{ matrix.name }}
           path: |
-            physical_design/runs/${{ env.RUN_TAG }}/final/
+            ${{ matrix.runs_dir }}/${{ env.RUN_TAG }}/final/
           retention-days: 30
 
       - name: Upload flow logs and reports (kept on failure too)
@@ -245,11 +249,11 @@ jobs:
         with:
           name: xgpu-librelane-logs-${{ matrix.name }}
           path: |
-            physical_design/runs/${{ env.RUN_TAG }}/flow.log
-            physical_design/runs/${{ env.RUN_TAG }}/warning.log
-            physical_design/runs/${{ env.RUN_TAG }}/error.log
-            physical_design/runs/${{ env.RUN_TAG }}/resolved.json
-            physical_design/runs/${{ env.RUN_TAG }}/*/reports/
-            physical_design/runs/${{ env.RUN_TAG }}/*/*.log
+            ${{ matrix.runs_dir }}/${{ env.RUN_TAG }}/flow.log
+            ${{ matrix.runs_dir }}/${{ env.RUN_TAG }}/warning.log
+            ${{ matrix.runs_dir }}/${{ env.RUN_TAG }}/error.log
+            ${{ matrix.runs_dir }}/${{ env.RUN_TAG }}/resolved.json
+            ${{ matrix.runs_dir }}/${{ env.RUN_TAG }}/*/reports/
+            ${{ matrix.runs_dir }}/${{ env.RUN_TAG }}/*/*.log
           if-no-files-found: warn
           retention-days: 14
