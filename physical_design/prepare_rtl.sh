@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Prepare XGPU SystemVerilog RTL for Yosys / OpenROAD / LibreLane.
-# Converts every SystemVerilog module in src/ (the 12 GPU core modules plus the SPI slave
-# and the `xgpu_chip` tapeout top) into a single Verilog-2005 file using sv2v.
-# The output contains both `gpu` (simulated by the original tests) and `xgpu_chip`
-# (the tapeout top, DESIGN_NAME in config.json).
+# Converts every SystemVerilog module in src/ (the 12 GPU core modules, the SPI slave, the
+# `xgpu_chip` tapeout top and the small `tt_um_xgpu_tiny` Tiny Tapeout top) into a single
+# Verilog-2005 file using sv2v. The output contains `gpu` (simulated by the original tests),
+# `xgpu_chip` (the full tapeout top, DESIGN_NAME in config.json) and `tt_um_xgpu_tiny`.
 
 set -euo pipefail
 
@@ -15,6 +15,7 @@ OUT_FILE="${BUILD_DIR}/gpu_sv2v.v"
 
 RTL_FILES=(
   "${SRC_DIR}/xgpu_chip.sv"
+  "${SRC_DIR}/tt_um_xgpu_tiny.sv"
   "${SRC_DIR}/spi_slave.sv"
   "${SRC_DIR}/gpu.sv"
   "${SRC_DIR}/core.sv"
@@ -47,7 +48,7 @@ mkdir -p "${BUILD_DIR}"
 echo "[prepare_rtl] Converting ${#RTL_FILES[@]} SystemVerilog files with sv2v..."
 sv2v "${RTL_FILES[@]}" -w "${OUT_FILE}"
 
-for top in gpu xgpu_chip; do
+for top in gpu xgpu_chip tt_um_xgpu_tiny; do
   if [[ ! -s "${OUT_FILE}" ]] || ! grep -q "^module ${top}" "${OUT_FILE}"; then
     echo "ERROR: sv2v output validation failed (${OUT_FILE} missing or no 'module ${top}')." >&2
     exit 1

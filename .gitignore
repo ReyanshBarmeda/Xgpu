@@ -6,3 +6,4 @@ gds/**/*.gltf
 
 .DS_Store
 results.xml
+physical_design/tt/config_*.json

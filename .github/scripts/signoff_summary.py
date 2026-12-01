@@ -20,6 +20,7 @@ BLOCKING = re.compile(
 WARNING = re.compile(r"(max_slew_violation|max_cap_violation|max_fanout_violation|lint_warning)")
 INFO = [
     "design__instance__count",
+    "design__instance__utilization",
     "design__instance__area",
     "design__core__bbox",
     "design__die__bbox",

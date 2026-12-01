@@ -10,7 +10,8 @@ module core #(
     parameter DATA_MEM_DATA_BITS = 8,
     parameter PROGRAM_MEM_ADDR_BITS = 8,
     parameter PROGRAM_MEM_DATA_BITS = 16,
-    parameter THREADS_PER_BLOCK = 4
+    parameter THREADS_PER_BLOCK = 4,
+    parameter ENABLE_DIV = 1
 ) (
     input wire clk,
     input wire reset,
@@ -134,7 +135,9 @@ module core #(
     generate
         for (i = 0; i < THREADS_PER_BLOCK; i = i + 1) begin : threads
             // ALU
-            alu alu_instance (
+            alu #(
+                .ENABLE_DIV(ENABLE_DIV)
+            ) alu_instance (
                 .clk(clk),
                 .reset(reset),
                 .enable(i < thread_count),

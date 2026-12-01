@@ -5,6 +5,7 @@ export LIBPYTHON_LOC=$(shell cocotb-config --libpython)
 # Simulation top level per test module. Tests default to the bare `gpu` core; the SPI
 # tests drive the tapeout top `xgpu_chip` through its pins.
 TOP_chip_spi = xgpu_chip
+TOP_tt_tiny = tt_um_xgpu_tiny
 
 test_%: compile
 	iverilog -Wall -g2012 -s $(or $(TOP_$*),gpu) -o build/sim_$*.vvp build/gpu.v

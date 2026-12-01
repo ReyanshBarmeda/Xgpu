@@ -96,11 +96,45 @@ jobs:
           retention-days: 14
 
   librelane-sky130:
-    name: LibreLane / OpenROAD SKY130 flow (GDSII + signoff)
+    name: LibreLane / OpenROAD SKY130 (${{ matrix.name }})
     runs-on: ubuntu-24.04
     needs: yosys-synthesis
     timeout-minutes: 120
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_pnr }}
+    # The tiny-* entries estimate whether the small Tiny Tapeout variant fits a fixed die of
+    # 3x2, 4x2 or 6x2 tiles (one tile is about 160 x 100 um). They do not fail the workflow;
+    # read each run's signoff summary. Tiny Tapeout's own hardening run is the authority.
+    continue-on-error: ${{ !matrix.required }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: full
+            design: xgpu_chip
+            config: physical_design/config.json
+            runs_dir: physical_design/runs
+            die: ""
+            required: true
+          - name: tiny-4x2
+            design: tt_um_xgpu_tiny
+            config: physical_design/tt/config_4x2.json
+            runs_dir: physical_design/tt/runs
+            die: "0, 0, 640, 200"
+            required: false
+          - name: tiny-3x2
+            design: tt_um_xgpu_tiny
+            config: physical_design/tt/config_3x2.json
+            runs_dir: physical_design/tt/runs
+            die: "0, 0, 480, 200"
+            required: false
+          - name: tiny-6x2
+            design: tt_um_xgpu_tiny
+            config: physical_design/tt/config_6x2.json
+            runs_dir: physical_design/tt/runs
+            die: "0, 0, 960, 200"
+            required: false
+    env:
+      DESIGN_NAME: ${{ matrix.design }}
 
     steps:
       - name: Checkout repository
@@ -159,6 +193,20 @@ jobs:
           chmod +x physical_design/prepare_rtl.sh
           ./physical_design/prepare_rtl.sh
 
+      - name: Generate the fixed-die config for the Tiny Tapeout size (tiny entries only)
+        if: ${{ matrix.die != '' }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          base = json.load(open("physical_design/tt/config.json"))
+          base["DIE_AREA"] = [float(v) for v in os.environ["DIE"].split(",")]
+          json.dump(base, open(os.environ["CONFIG"], "w"), indent=4)
+          print("DIE_AREA =", base["DIE_AREA"], "->", os.environ["CONFIG"])
+          PY
+        env:
+          DIE: ${{ matrix.die }}
+          CONFIG: ${{ matrix.config }}
+
       - name: Run LibreLane / OpenROAD SKY130 flow
         run: |
           # --docker-no-tty: GitHub-hosted runners have no TTY and LibreLane's Docker wrapper
@@ -166,11 +214,11 @@ jobs:
           librelane --docker-no-tty --dockerized \
             --pdk-root "$HOME/.ciel" --pdk "${PDK_VARIANT}" \
             --run-tag "${RUN_TAG}" \
-            physical_design/config.json
+            "${{ matrix.config }}"
 
       - name: Check GDSII exists and signoff is clean
         run: |
-          FINAL="physical_design/runs/${RUN_TAG}/final"
+          FINAL="${{ matrix.runs_dir }}/${RUN_TAG}/final"
           GDS_PATH="${FINAL}/gds/${DESIGN_NAME}.gds"
           if [[ ! -s "${GDS_PATH}" ]]; then
             echo "::error::No GDSII produced at ${GDS_PATH}"
@@ -180,6 +228,7 @@ jobs:
           {
             echo "### LibreLane / OpenROAD SKY130 result"
             echo "- GDSII: \`${GDS_PATH}\` ($(du -h "${GDS_PATH}" | cut -f1))"
+            echo "- Variant: ${{ matrix.name }} (${DESIGN_NAME})"
             echo "- PDK: ${PDK_VARIANT} @ ${PDK_HASH}"
             echo ""
           } >> "$GITHUB_STEP_SUMMARY"
@@ -189,22 +238,22 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: xgpu-sky130-tapeout-outputs
+          name: xgpu-sky130-outputs-${{ matrix.name }}
           path: |
-            physical_design/runs/${{ env.RUN_TAG }}/final/
+            ${{ matrix.runs_dir }}/${{ env.RUN_TAG }}/final/
           retention-days: 30
 
       - name: Upload flow logs and reports (kept on failure too)
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: xgpu-librelane-logs
+          name: xgpu-librelane-logs-${{ matrix.name }}
           path: |
-            physical_design/runs/${{ env.RUN_TAG }}/flow.log
-            physical_design/runs/${{ env.RUN_TAG }}/warning.log
-            physical_design/runs/${{ env.RUN_TAG }}/error.log
-            physical_design/runs/${{ env.RUN_TAG }}/resolved.json
-            physical_design/runs/${{ env.RUN_TAG }}/*/reports/
-            physical_design/runs/${{ env.RUN_TAG }}/*/*.log
+            ${{ matrix.runs_dir }}/${{ env.RUN_TAG }}/flow.log
+            ${{ matrix.runs_dir }}/${{ env.RUN_TAG }}/warning.log
+            ${{ matrix.runs_dir }}/${{ env.RUN_TAG }}/error.log
+            ${{ matrix.runs_dir }}/${{ env.RUN_TAG }}/resolved.json
+            ${{ matrix.runs_dir }}/${{ env.RUN_TAG }}/*/reports/
+            ${{ matrix.runs_dir }}/${{ env.RUN_TAG }}/*/*.log
           if-no-files-found: warn
           retention-days: 14
