@@ -115,7 +115,8 @@ jobs:
       - name: Check the generated Tiny Tapeout source is up to date
         run: |
           ./tinytapeout/build.sh
-          git diff --exit-code -- tinytapeout/src
+          git diff --exit-code -- tinytapeout/src tinytapeout-gf/src
+          git status --porcelain --untracked-files=all tinytapeout-gf | grep -q '^??' && { echo 'tinytapeout-gf/src is not committed'; exit 1; } || true
 
       - name: Upload simulation logs and reports
         if: always()

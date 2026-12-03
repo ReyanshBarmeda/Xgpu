@@ -1,0 +1,47 @@
+# Tiny Tapeout project information for the GlobalFoundries GF180MCU shuttles (TTGF26e etc.).
+# Copy this folder's files into a project created from TinyTapeout/ttgf-verilog-template:
+# info.yaml at the repo root, src/ and docs/ next to it. If the template's info.yaml has fields
+# this file lacks, keep the template's version and copy only the values from here.
+yaml_version: 6
+
+project:
+  title: "XGPU Tiny: SPI-programmable mini GPU"
+  author: "Reyansh Barmeda"
+  discord: ""
+  description: "A tiny SIMT GPU core (1 core, 2 threads, 11-instruction ISA) with on-chip program and data memory, loaded and started over SPI"
+  language: "Verilog"
+  clock_hz: 25000000
+  # Estimate from the CI GF180MCU place-and-route runs (gf-* entries, see physical_design/README.md).
+  # Confirm with the Tiny Tapeout hardening result and use the smallest size that passes.
+  tiles: "4x2"
+  top_module: "tt_um_xgpu_tiny"
+  source_files:
+    - "tt_um_xgpu_tiny.v"
+
+pinout:
+  ui[0]: "SPI SCK (must be slower than clk / 10)"
+  ui[1]: "SPI CS_N (active low)"
+  ui[2]: "SPI MOSI"
+  ui[3]: ""
+  ui[4]: ""
+  ui[5]: ""
+  ui[6]: ""
+  ui[7]: ""
+
+  uo[0]: "SPI MISO"
+  uo[1]: "done (kernel finished, high until soft reset)"
+  uo[2]: "busy (kernel running)"
+  uo[3]: ""
+  uo[4]: ""
+  uo[5]: ""
+  uo[6]: ""
+  uo[7]: ""
+
+  uio[0]: ""
+  uio[1]: ""
+  uio[2]: ""
+  uio[3]: ""
+  uio[4]: ""
+  uio[5]: ""
+  uio[6]: ""
+  uio[7]: ""
