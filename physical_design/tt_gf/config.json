@@ -1,0 +1,38 @@
+{
+    "meta": {
+        "version": 2,
+        "flow": "Classic"
+    },
+    "DESIGN_NAME": "tt_um_xgpu_tiny",
+    "VERILOG_FILES": [
+        "dir::../build/gpu_sv2v.v"
+    ],
+    "CLOCK_PORT": "clk",
+    "CLOCK_NET": "clk",
+    "CLOCK_PERIOD": 40.0,
+    "PNR_SDC_FILE": "dir::constraint.sdc",
+    "SIGNOFF_SDC_FILE": "dir::constraint.sdc",
+    "FP_SIZING": "absolute",
+    "DIE_AREA": [
+        0,
+        0,
+        1360,
+        320
+    ],
+    "PL_TARGET_DENSITY_PCT": 60,
+    "SYNTH_STRATEGY": "AREA 0",
+    "GRT_ADJUSTMENT": 0.25,
+    "CTS_CLK_MAX_WIRE_LENGTH": 1000,
+    "DIODE_ON_PORTS": "none",
+    "RUN_HEURISTIC_DIODE_INSERTION": false,
+    "RUN_ANTENNA_REPAIR": true,
+    "RUN_POST_GRT_DESIGN_REPAIR": true,
+    "RUN_POST_GRT_RESIZER_TIMING": true,
+    "RUN_MAGIC_DRC": true,
+    "RUN_LVS": true,
+    "RUN_KLAYOUT_DRC": true,
+    "RUN_KLAYOUT_XOR": false,
+    "ERROR_ON_MAGIC_DRC": true,
+    "ERROR_ON_KLAYOUT_DRC": true,
+    "ERROR_ON_LVS_ERROR": true
+}

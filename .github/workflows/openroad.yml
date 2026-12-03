@@ -96,13 +96,13 @@ jobs:
           retention-days: 14
 
   librelane-sky130:
-    name: LibreLane / OpenROAD SKY130 (${{ matrix.name }})
+    name: LibreLane / OpenROAD (${{ matrix.name }})
     runs-on: ubuntu-24.04
     needs: yosys-synthesis
     timeout-minutes: 120
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_pnr }}
     # The tiny-* entries estimate whether the small Tiny Tapeout variant fits a fixed die of
-    # 3x2, 4x2 or 6x2 tiles (one tile is about 160 x 100 um). They do not fail the workflow;
+    # 3x2, 4x2 or 6x2 tiles (one SKY130 tile is about 160 x 100 um). They do not fail the workflow;
     # read each run's signoff summary. Tiny Tapeout's own hardening run is the authority.
     continue-on-error: ${{ !matrix.required }}
     strategy:
@@ -110,31 +110,70 @@ jobs:
       matrix:
         include:
           - name: full
+            pdk: sky130A
+            pdk_family: sky130
             design: xgpu_chip
             config: physical_design/config.json
             runs_dir: physical_design/runs
             die: ""
             required: true
           - name: tiny-4x2
+            pdk: sky130A
+            pdk_family: sky130
             design: tt_um_xgpu_tiny
             config: physical_design/tt/config_4x2.json
             runs_dir: physical_design/tt/runs
             die: "0, 0, 640, 200"
             required: false
           - name: tiny-3x2
+            pdk: sky130A
+            pdk_family: sky130
             design: tt_um_xgpu_tiny
             config: physical_design/tt/config_3x2.json
             runs_dir: physical_design/tt/runs
             die: "0, 0, 480, 200"
             required: false
           - name: tiny-6x2
+            pdk: sky130A
+            pdk_family: sky130
             design: tt_um_xgpu_tiny
             config: physical_design/tt/config_6x2.json
             runs_dir: physical_design/tt/runs
             die: "0, 0, 960, 200"
             required: false
+          # GF180MCU (Tiny Tapeout GF shuttles such as TTGF26e). Die sizes assume a Tiny
+          # Tapeout GF tile of about 340 x 160 um; check the shuttle datasheet and adjust.
+          - name: gf-3x2
+            pdk: gf180mcuD
+            pdk_family: gf180mcu
+            design: tt_um_xgpu_tiny
+            base: physical_design/tt_gf/config.json
+            config: physical_design/tt_gf/config_3x2.json
+            runs_dir: physical_design/tt_gf/runs
+            die: "0, 0, 1020, 320"
+            required: false
+          - name: gf-4x2
+            pdk: gf180mcuD
+            pdk_family: gf180mcu
+            design: tt_um_xgpu_tiny
+            base: physical_design/tt_gf/config.json
+            config: physical_design/tt_gf/config_4x2.json
+            runs_dir: physical_design/tt_gf/runs
+            die: "0, 0, 1360, 320"
+            required: false
+          - name: gf-6x2
+            pdk: gf180mcuD
+            pdk_family: gf180mcu
+            design: tt_um_xgpu_tiny
+            base: physical_design/tt_gf/config.json
+            config: physical_design/tt_gf/config_6x2.json
+            runs_dir: physical_design/tt_gf/runs
+            die: "0, 0, 2040, 320"
+            required: false
     env:
       DESIGN_NAME: ${{ matrix.design }}
+      PDK_FAMILY: ${{ matrix.pdk_family }}
+      PDK_VARIANT: ${{ matrix.pdk }}
 
     steps:
       - name: Checkout repository
@@ -166,27 +205,27 @@ jobs:
           echo "hash=${PDK_HASH}" >> "$GITHUB_OUTPUT"
           echo "PDK revision: ${PDK_HASH}"
 
-      - name: Cache SKY130 PDK
+      - name: Cache PDK
         id: cache-pdk
         uses: actions/cache@v4
         with:
           path: ~/.ciel
           key: ciel-${{ env.PDK_FAMILY }}-${{ steps.pdk.outputs.hash }}
 
-      - name: Install SKY130 PDK with Ciel (cache miss only)
+      - name: Install PDK with Ciel (cache miss only)
         if: steps.cache-pdk.outputs.cache-hit != 'true'
         run: |
           ciel enable --pdk-root "$HOME/.ciel" --pdk-family "${PDK_FAMILY}" "${PDK_HASH}"
 
-      - name: Verify the SKY130 PDK is present (fails the job if not)
+      - name: Verify the PDK is present (fails the job if not)
         run: |
-          LIB_PATH="$HOME/.ciel/${PDK_VARIANT}/libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib"
-          if [[ ! -f "${LIB_PATH}" ]]; then
-            echo "::error::SKY130 PDK Liberty file not found at ${LIB_PATH}"
+          LIB_DIR="$HOME/.ciel/${PDK_VARIANT}/libs.ref"
+          if [[ -z "$(find "${LIB_DIR}" -name '*.lib' 2>/dev/null | head -n 1)" ]]; then
+            echo "::error::No Liberty files found under ${LIB_DIR}"
             ls -la "$HOME/.ciel" || true
             exit 1
           fi
-          echo "Verified SKY130 PDK Liberty: ${LIB_PATH}"
+          echo "Verified ${PDK_VARIANT} PDK: $(find "${LIB_DIR}" -name '*.lib' | wc -l) Liberty files under ${LIB_DIR}"
 
       - name: Prepare RTL for LibreLane
         run: |
@@ -198,7 +237,7 @@ jobs:
         run: |
           python3 - <<'PY'
           import json, os
-          base = json.load(open("physical_design/tt/config.json"))
+          base = json.load(open(os.environ.get("BASE") or "physical_design/tt/config.json"))
           base["DIE_AREA"] = [float(v) for v in os.environ["DIE"].split(",")]
           json.dump(base, open(os.environ["CONFIG"], "w"), indent=4)
           print("DIE_AREA =", base["DIE_AREA"], "->", os.environ["CONFIG"])
@@ -206,8 +245,9 @@ jobs:
         env:
           DIE: ${{ matrix.die }}
           CONFIG: ${{ matrix.config }}
+          BASE: ${{ matrix.base }}
 
-      - name: Run LibreLane / OpenROAD SKY130 flow
+      - name: Run LibreLane / OpenROAD flow
         run: |
           # --docker-no-tty: GitHub-hosted runners have no TTY and LibreLane's Docker wrapper
           # would otherwise pass `-t` to `docker run` and abort. The flag must precede --dockerized.
@@ -226,7 +266,7 @@ jobs:
             exit 1
           fi
           {
-            echo "### LibreLane / OpenROAD SKY130 result"
+            echo "### LibreLane / OpenROAD result"
             echo "- GDSII: \`${GDS_PATH}\` ($(du -h "${GDS_PATH}" | cut -f1))"
             echo "- Variant: ${{ matrix.name }} (${DESIGN_NAME})"
             echo "- PDK: ${PDK_VARIANT} @ ${PDK_HASH}"
